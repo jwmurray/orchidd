@@ -176,7 +176,7 @@ edited from the web page's **Thermostat settings** panel or the API.
 | `alert_low_f`      | `55.0`                | 32–120, below `alert_high_f`; same, when under |
 | `forecast_enabled` | `true`                | fetch the NWS forecast hourly (tracking only)  |
 | `forecast_lat`, `forecast_lon` | the house  | where the forecast is for                       |
-| `alert_phone`      | `""`                  | stored only                                   |
+| `alert_phone`      | `""`                  | texted by orchid-watch; several numbers may be separated by commas |
 | `alert_email`      | `""`                  | stored only                                   |
 | `alerts_enabled`   | `true`                | stored only                                   |
 
