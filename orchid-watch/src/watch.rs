@@ -618,16 +618,29 @@ impl Watcher {
         let settings = self.state.settings.as_ref();
         let mut out = Vec::new();
         if self.sms.is_some() {
-            // An unusable or empty number still publishes, untagged: the
-            // relay then sends it to its own fallback number.
+            // alert_phone may list several numbers, split on commas or
+            // semicolons; each usable one gets its own copy. None usable
+            // (or none given) still publishes once, untagged: the relay then
+            // sends it to its own fallback number.
             let raw = settings.map_or("", |s| s.alert_phone.as_str());
-            let phone = normalize_phone(raw);
-            if phone.is_none() && !raw.trim().is_empty() {
-                log(&format!(
-                    "alert_phone {raw:?} is not a phone number; using the relay's fallback"
-                ));
+            let mut phones: Vec<String> = Vec::new();
+            for part in raw
+                .split([',', ';'])
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+            {
+                match normalize_phone(part) {
+                    Some(p) if !phones.contains(&p) => phones.push(p),
+                    Some(_) => {}
+                    None => log(&format!(
+                        "alert_phone entry {part:?} is not a phone number; skipped"
+                    )),
+                }
             }
-            out.push((Channel::Sms, phone));
+            if phones.is_empty() {
+                out.push((Channel::Sms, None));
+            }
+            out.extend(phones.into_iter().map(|p| (Channel::Sms, Some(p))));
         }
         if self.mail.is_some() {
             if let Some(addr) = settings
@@ -654,7 +667,16 @@ impl Watcher {
             .map(|(_, to)| (Channel::Admin, Some(to.clone())));
         match cond {
             Condition::RelayDown => admin.into_iter().collect(),
-            Condition::OrchiddDown => base.iter().cloned().chain(admin).collect(),
+            // John hears through his own channel, so a copy on the main one
+            // to the same number would be a duplicate.
+            Condition::OrchiddDown => {
+                let john = admin.as_ref().and_then(|(_, to)| to.clone());
+                base.iter()
+                    .filter(|(c, to)| !(*c == Channel::Sms && to.is_some() && *to == john))
+                    .cloned()
+                    .chain(admin)
+                    .collect()
+            }
             _ => base.to_vec(),
         }
     }
@@ -1567,6 +1589,30 @@ mod tests {
         assert_eq!(sms(&w)[0].2.as_deref(), Some("+18015550199"));
     }
 
+    #[test]
+    fn alert_phone_may_list_several_numbers() {
+        let (w, mut wt) = rig(MIDNIGHT_DENVER + H, false);
+        w.borrow_mut().settings.as_mut().unwrap().alert_phone =
+            "801 555 0199, (801) 555-0142; not a number".into();
+        w.borrow_mut().status = Some(below(58.1, "night", 60.0));
+        run(&w, &mut wt, 11);
+        let to: Vec<_> = sms(&w).into_iter().map(|m| m.2).collect();
+        assert_eq!(
+            to,
+            vec![Some("+18015550199".into()), Some("+18015550142".into())]
+        );
+    }
+
+    #[test]
+    fn a_list_with_no_usable_number_falls_back_to_the_relay() {
+        let (w, mut wt) = rig(MIDNIGHT_DENVER + H, false);
+        w.borrow_mut().settings.as_mut().unwrap().alert_phone = "x, ;".into();
+        w.borrow_mut().status = Some(below(58.1, "night", 60.0));
+        run(&w, &mut wt, 11);
+        let to: Vec<_> = sms(&w).into_iter().map(|m| m.2).collect();
+        assert_eq!(to, vec![None]);
+    }
+
     // -- relay down (admin channel) ----------------------------------------
 
     #[test]
@@ -1679,6 +1725,18 @@ mod tests {
         assert_eq!(a.len(), 2);
         assert_eq!(a[1].0, "Orchid room OK");
         assert_eq!(sms(&w).len(), 2);
+    }
+
+    #[test]
+    fn orchidd_down_reaches_john_once_when_he_is_also_on_the_list() {
+        let (w, mut wt) = rig_admin(MIDNIGHT_DENVER + H);
+        w.borrow_mut().settings.as_mut().unwrap().alert_phone = format!("801 555 0101, {JOHN}");
+        run(&w, &mut wt, 1);
+        w.borrow_mut().status = None;
+        run(&w, &mut wt, 6);
+        assert_eq!(admin(&w).len(), 1, "John hears through his own channel");
+        let to: Vec<_> = sms(&w).into_iter().map(|m| m.2).collect();
+        assert_eq!(to, vec![Some("+18015550101".into())], "and not twice");
     }
 
     #[test]
