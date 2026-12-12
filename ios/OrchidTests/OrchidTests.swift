@@ -177,7 +177,7 @@ final class OrchidTests: XCTestCase {
         let st = try decode(HumidifierState.self, #"""
         {"settings":{"mode":"schedule","plug_url":"http://192.168.0.137",
           "periods":[{"start":"10:00","minutes":10},{"start":"14:00","minutes":30}],
-          "target_rh_day":60,"target_rh_night":50,"band_rh":4},
+          "target_rh_day":60,"target_rh_night":50,"band_rh":4,"tank_hours":40},
          "status":{"on":true,"apower_w":294.1,"running":true,"want_on":true,
           "next_change":"14:30","humidity":48.5,"plug_error":null,"last_run_ts":1}}
         """#)
@@ -188,6 +188,13 @@ final class OrchidTests: XCTestCase {
         XCTAssertFalse(body.contains("plug_url"), "the patch never moves the plug")
         XCTAssertTrue(body.contains("\"target_rh_night\""))
         XCTAssertEqual(st.settings.targetRhNight, 50)
+        XCTAssertNil(st.tank, "no refill recorded yet")
+        let withTank = try decode(HumidifierState.self, #"""
+        {"settings":{"mode":"schedule","periods":[],"target_rh_day":60,"target_rh_night":50,"band_rh":4,"tank_hours":40},
+         "status":{},
+         "tank":{"last_refill_ts":1797100000,"misted_h":2.0,"pct":95,"hours_left":38.0,"days_left":76.0,"daily_h":0.5}}
+        """#)
+        XCTAssertEqual(withTank.tank?.daysLeft, 76)
     }
 
     func testHumidifierIdleAndMistingIntervals() throws {

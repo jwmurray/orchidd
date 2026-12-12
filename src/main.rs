@@ -229,6 +229,7 @@ async fn main() {
             "/api/humidifier",
             get(api_humidifier_get).put(api_humidifier_put),
         )
+        .route("/api/humidifier/refill", post(api_humidifier_refill))
         .route("/api/forecast", get(api_forecast))
         .route("/api/blu", post(api_blu))
         // Progressive-web-app assets, so the graph installs to a phone's home
@@ -606,6 +607,12 @@ async fn api_status(State(state): State<AppState>) -> impl IntoResponse {
     v["humidifier_on"] = json!(h.on);
     v["humidifier_running"] = json!(h.running);
     v["humidifier_w"] = json!(h.apower_w);
+    let tank = {
+        let db = state.db.lock().unwrap();
+        humidifier::tank(&db, &humidifier::load(&db), now_unix())
+    };
+    v["tank_pct"] = json!(tank.as_ref().map(|t| t.pct));
+    v["tank_days_left"] = json!(tank.as_ref().and_then(|t| t.days_left));
     Json(v)
 }
 
@@ -651,9 +658,27 @@ async fn api_settings_put(
 
 /// The humidifier's schedule and what its plug is doing.
 fn humidifier_json(state: &AppState) -> Value {
-    let settings = humidifier::load(&state.db.lock().unwrap());
+    let (settings, tank) = {
+        let db = state.db.lock().unwrap();
+        let s = humidifier::load(&db);
+        let t = humidifier::tank(&db, &s, now_unix());
+        (s, t)
+    };
     let status = state.humidifier.lock().unwrap().clone();
-    json!({ "settings": settings, "status": status })
+    json!({ "settings": settings, "status": status, "tank": tank })
+}
+
+/// Record that the tank was just filled; replies like GET.
+async fn api_humidifier_refill(State(state): State<AppState>) -> axum::response::Response {
+    let r = humidifier::record_refill(&state.db.lock().unwrap(), now_unix());
+    match r {
+        Ok(()) => Json(humidifier_json(&state)).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e })),
+        )
+            .into_response(),
+    }
 }
 
 async fn api_humidifier_get(State(state): State<AppState>) -> impl IntoResponse {

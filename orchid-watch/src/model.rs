@@ -39,6 +39,13 @@ pub struct Status {
     pub humidifier_running: Option<bool>,
     #[serde(default)]
     pub humidifier_w: Option<f64>,
+    /// Estimated water left in the humidifier tank, 0–100; None before the
+    /// first refill is recorded.
+    #[serde(default)]
+    pub tank_pct: Option<f64>,
+    /// Days of water left at the expected daily use.
+    #[serde(default)]
+    pub tank_days_left: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
