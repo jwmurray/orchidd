@@ -440,7 +440,7 @@ impl ShellyPlug {
         ShellyPlug { client }
     }
 
-    async fn rpc(&self, base: &str, path_and_query: &str) -> Result<Value, String> {
+    pub(crate) async fn rpc(&self, base: &str, path_and_query: &str) -> Result<Value, String> {
         let url = format!("{}{}", base.trim().trim_end_matches('/'), path_and_query);
         let res = self.client.get(&url).send().await.map_err(|e| {
             // reqwest's Display omits the cause ("connection refused", "timed out").

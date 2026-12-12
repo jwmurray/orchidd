@@ -172,4 +172,30 @@ final class OrchidTests: XCTestCase {
         let old = try decode(HeaterIntervals.self, #"{"intervals":[[1000,9000]]}"#)
         XCTAssertEqual(old.heatingClipped(from: from, to: to), [])
     }
+
+    func testDecodesHumidifierAndEncodesOnlyTheEditedFields() throws {
+        let st = try decode(HumidifierState.self, #"""
+        {"settings":{"mode":"schedule","plug_url":"http://192.168.0.137",
+          "periods":[{"start":"10:00","minutes":10},{"start":"14:00","minutes":30}],
+          "target_rh_day":60,"target_rh_night":50,"band_rh":4},
+         "status":{"on":true,"apower_w":294.1,"running":true,"want_on":true,
+          "next_change":"14:30","humidity":48.5,"plug_error":null,"last_run_ts":1}}
+        """#)
+        XCTAssertEqual(st.settings.periods.count, 2)
+        XCTAssertEqual(st.settings.periods[1], .init(start: "14:00", minutes: 30))
+        XCTAssertEqual(Fmt.humidifier(st.status), "On · misting · 294 W")
+        let body = String(data: try JSONEncoder().encode(st.settings), encoding: .utf8)!
+        XCTAssertFalse(body.contains("plug_url"), "the patch never moves the plug")
+        XCTAssertTrue(body.contains("\"target_rh_night\""))
+        XCTAssertEqual(st.settings.targetRhNight, 50)
+    }
+
+    func testHumidifierIdleAndMistingIntervals() throws {
+        let idle = try decode(HumidifierStatus.self, #"{"on":true,"apower_w":2.4,"running":false}"#)
+        XCTAssertEqual(Fmt.humidifier(idle), "On — humidifier idle (2.4 W)")
+        let h = try decode(HeaterIntervals.self, #"{"intervals":[],"humidifier":[[1000,9000]],"misting":[[2000,5000]]}"#)
+        let from = Date(milliseconds: 0), to = Date(milliseconds: 10000)
+        XCTAssertEqual(h.humidifierPlug.onSeconds(from: from, to: to), 8)
+        XCTAssertEqual(h.mistingClipped(from: from, to: to).count, 1)
+    }
 }

@@ -89,6 +89,10 @@ struct HeaterIntervals: Decodable, Equatable {
     let intervals: [[Int64]]
     /// Heater drawing power. Missing from older servers.
     var heating: [[Int64]]? = nil
+    /// Humidifier plug switched on. Missing from older servers.
+    var humidifier: [[Int64]]? = nil
+    /// Humidifier drawing power (misting). Missing from older servers.
+    var misting: [[Int64]]? = nil
 
     /// Plug-on periods clipped to [from, to], dropping any that fall outside.
     func clipped(from: Date, to: Date) -> [ClosedRange<Date>] {
@@ -99,6 +103,15 @@ struct HeaterIntervals: Decodable, Equatable {
     func heatingClipped(from: Date, to: Date) -> [ClosedRange<Date>] {
         Self.clip(heating ?? [], from: from, to: to)
     }
+
+    /// Misting periods clipped to [from, to].
+    func mistingClipped(from: Date, to: Date) -> [ClosedRange<Date>] {
+        Self.clip(misting ?? [], from: from, to: to)
+    }
+
+    /// The humidifier plug's on-periods, as a heater-shaped value so the step
+    /// line and on-time helpers apply to it too.
+    var humidifierPlug: HeaterIntervals { HeaterIntervals(intervals: humidifier ?? []) }
 
     private static func clip(_ intervals: [[Int64]], from: Date, to: Date) -> [ClosedRange<Date>] {
         intervals.compactMap { pair in
@@ -157,6 +170,53 @@ struct ThermostatSettings: Codable, Equatable {
         case alertsEnabled = "alerts_enabled"
         case alertHighF = "alert_high_f", alertLowF = "alert_low_f"
     }
+}
+
+/// The humidifier settings the app edits (`/api/humidifier`). The plug URL is
+/// left alone because the PUT body is a patch.
+struct HumidifierSettings: Codable, Equatable {
+    struct Period: Codable, Equatable {
+        var start: String  // "HH:MM"
+        var minutes: Int
+    }
+
+    static let maxPeriods = 24
+
+    var mode: String  // schedule, humidity, on, off
+    var periods: [Period]
+    var targetRhDay: Double
+    var targetRhNight: Double
+    var bandRh: Double
+
+    enum CodingKeys: String, CodingKey {
+        case mode, periods, bandRh = "band_rh"
+        case targetRhDay = "target_rh_day", targetRhNight = "target_rh_night"
+    }
+}
+
+struct HumidifierStatus: Decodable, Equatable {
+    let on: Bool?
+    let apowerW: Double?
+    let running: Bool?
+    let wantOn: Bool?
+    let nextChange: String?
+    let humidity: Double?
+    /// Humidity mode: the target in force now.
+    let targetRh: Double?
+    /// "day" or "night", the thermostat's.
+    let period: String?
+    let plugError: String?
+
+    enum CodingKeys: String, CodingKey {
+        case on, apowerW = "apower_w", running, wantOn = "want_on"
+        case nextChange = "next_change", humidity, plugError = "plug_error"
+        case targetRh = "target_rh", period
+    }
+}
+
+struct HumidifierState: Decodable, Equatable {
+    let settings: HumidifierSettings
+    let status: HumidifierStatus
 }
 
 enum Duration_ {
@@ -302,6 +362,19 @@ struct OrchidClient {
     func heater(days: Double) async throws -> HeaterIntervals { try await get("/api/heater?days=\(days)") }
     func settings() async throws -> ThermostatSettings { try await get("/api/settings") }
     func schedule() async throws -> Schedule { try await get("/api/settings") }
+
+    func humidifier() async throws -> HumidifierState { try await get("/api/humidifier") }
+
+    func save(_ settings: HumidifierSettings) async throws -> HumidifierState {
+        var req = URLRequest(url: try url("/api/humidifier"))
+        req.httpMethod = "PUT"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONEncoder().encode(settings)
+        req.timeoutInterval = 20
+        let (data, resp) = try await session.data(for: req)
+        try check(resp, data)
+        return try JSONDecoder().decode(HumidifierState.self, from: data)
+    }
 
     func save(_ settings: ThermostatSettings) async throws -> ThermostatSettings {
         var req = URLRequest(url: try url("/api/settings"))

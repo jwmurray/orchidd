@@ -22,7 +22,7 @@
     --text: #1b2430; --muted: #5b6675; --temp: #d83a2f; --hum: #1668c9;
     --tipbg: #1b2430; --tiptext: #ffffff; --tiptemp: #ffa08f; --tiphum: #8fc6ff;
     --blu: #868e96; --tipblu: #ced4da;
-    --heat: #f08c00; --alert: #c62828; --ok: #2e7d32;
+    --heat: #f08c00; --mist: #8c45cc; --alert: #c62828; --ok: #2e7d32;
     --day: rgba(255, 212, 59, 0.16); --night: rgba(76, 110, 245, 0.08);
   }
   :root[data-theme="dark"] {
@@ -30,7 +30,7 @@
     --text: #c9d1d9; --muted: #8b949e; --temp: #ff6b4a; --hum: #4aa3ff;
     --tipbg: #0b0e12; --tiptext: #ffffff; --tiptemp: #ffa08f; --tiphum: #8fc6ff;
     --blu: #adb5bd; --tipblu: #ced4da;
-    --heat: #ffa94d; --alert: #ff6b6b; --ok: #69db7c;
+    --heat: #ffa94d; --mist: #b58cf0; --alert: #ff6b6b; --ok: #69db7c;
     --day: rgba(255, 212, 59, 0.07); --night: rgba(116, 143, 252, 0.12);
   }
   * { box-sizing: border-box; }
@@ -157,6 +157,8 @@
     <span><i class="swatch" style="background:var(--night);height:10px;outline:1px solid var(--border)"></i> Night</span>
     <span><i class="swatch" style="background:var(--heat);opacity:.35"></i> Heating</span>
     <span><i class="swatch" style="background:var(--heat)"></i> <span id="heaterLegend">Heater plug (raised = on)</span></span>
+    <span><i class="swatch" style="background:var(--mist);opacity:.35"></i> Misting</span>
+    <span><i class="swatch" style="background:var(--mist)"></i> <span id="humidLegend">Humidifier plug (raised = on)</span></span>
     <span id="count" style="margin-left:auto"></span>
   </div>
   <div class="empty" id="empty" hidden>No data yet — waiting for the first report from the sensor.</div>
@@ -207,7 +209,7 @@
 
 <script>
 const $ = (id) => document.getElementById(id);
-let TEMP, HUM, GRID, MUTED, HEAT, DAY, NIGHT;
+let TEMP, HUM, GRID, MUTED, HEAT, MIST, DAY, NIGHT;
 function refreshColors() {
   const cs = getComputedStyle(document.documentElement);
   TEMP = cs.getPropertyValue('--temp').trim();
@@ -215,6 +217,7 @@ function refreshColors() {
   GRID = cs.getPropertyValue('--grid').trim();
   MUTED = cs.getPropertyValue('--muted').trim();
   HEAT = cs.getPropertyValue('--heat').trim();
+  MIST = cs.getPropertyValue('--mist').trim();
   DAY = cs.getPropertyValue('--day').trim();
   NIGHT = cs.getPropertyValue('--night').trim();
 }
@@ -264,6 +267,8 @@ let latestWifi = null;                         // its newest reading
 let heaterOn = [];                             // [[startMs, endMs], ...] plug switched on
 let heating = [];                              // [[startMs, endMs], ...] heater drawing power
 let heaterKnown = false;                       // false when /api/heater failed
+let humidOn = [];                              // [[startMs, endMs], ...] humidifier plug on
+let misting = [];                              // [[startMs, endMs], ...] humidifier drawing power
 let schedule = null;                           // { start: "07:00", end: "21:00", tz } from settings
 // Vertical gridlines: 'daynight' marks each day/night switch from the
 // thermostat schedule; 'ticks' is the original line at every time label.
@@ -420,8 +425,10 @@ async function loadData() {
       const h = await getJSON('/api/heater?days=' + fetchDays.toFixed(3));
       heaterOn = h.intervals || [];
       heating = h.heating || [];
+      humidOn = h.humidifier || [];
+      misting = h.misting || [];
       heaterKnown = true;
-    } catch (e) { heaterOn = []; heating = []; heaterKnown = false; }
+    } catch (e) { heaterOn = []; heating = []; humidOn = []; misting = []; heaterKnown = false; }
     try {
       const st = await getJSON('/api/settings');
       schedule = { start: st.day_start, end: st.day_end, tz: st.timezone };
@@ -633,7 +640,10 @@ function draw() {
 
   // Heater-on bands, shaded under everything else.
   drawHeaterBands(x, t0, t1, padT, H);
+  drawBands(misting, MIST, 0.14, x, t0, t1, padT, H);
   drawHeaterLine(x, t0, t1, padT, H);
+  setPlugLegend('humidLegend', 'Humidifier plug', humidOn, t0, t1);
+  if (heaterKnown) drawStepLine(humidOn, MIST, x, t0, t1, padT, H, 18);
 
   // hi/lo reference lines, drawn under the series so live data stays dominant
   drawHiLoLines(hiLo, yT, yH, padL, W, padT, H);
@@ -875,6 +885,53 @@ function drawHeaterLine(x, t0, t1, padT, H) {
   ctx.lineTo(x(t1), yOff);
   ctx.stroke();
   ctx.restore();
+}
+
+function drawBands(list, color, alpha, x, t0, t1, padT, H) {
+  if (!list.length) return;
+  ctx.save();
+  ctx.fillStyle = color;
+  ctx.globalAlpha = alpha;
+  for (const [a, b] of list) {
+    const s = Math.max(a, t0), e = Math.min(b, t1);
+    if (e <= s) continue;
+    const xs = x(s), w = Math.max(1, x(e) - xs);
+    ctx.fillRect(xs, padT, w, H);
+  }
+  ctx.restore();
+}
+
+// A plug's on/off step line, `lift` px above the bottom so it clears the heater's.
+function drawStepLine(list, color, x, t0, t1, padT, H, lift) {
+  const yOff = padT + H - 3 - lift, yOn = yOff - Math.max(11, H * 0.08 - 3);
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(x(t0), yOff);
+  for (const [a, b] of list) {
+    const s = Math.max(a, t0), e = Math.min(b, t1);
+    if (e <= s) continue;
+    ctx.lineTo(x(s), yOff); ctx.lineTo(x(s), yOn);
+    ctx.lineTo(x(e), yOn); ctx.lineTo(x(e), yOff);
+  }
+  ctx.lineTo(x(t1), yOff);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function setPlugLegend(id, label, list, t0, t1) {
+  let note;
+  if (!heaterKnown) {
+    note = 'unknown';
+  } else {
+    let onMs = 0;
+    for (const [a, b] of list) onMs += Math.max(0, Math.min(b, t1) - Math.max(a, t0));
+    note = onMs > 0
+      ? `on ${onDurationText(onMs)} during ${periodPhrase()}`
+      : `off for ${periodPhrase()}`;
+  }
+  $(id).textContent = `${label} (raised = on) — ${note}`;
 }
 
 // "the last 7 days", "this week", ... from the range picker's label.
