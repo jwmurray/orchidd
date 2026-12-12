@@ -53,6 +53,10 @@ fn default_target() -> f64 {
 fn default_band() -> f64 {
     4.0
 }
+fn default_tank_hours() -> f64 {
+    // AC Infinity: up to 40 h continuous on a full 9 L tank.
+    40.0
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
@@ -70,6 +74,9 @@ pub struct Settings {
     /// Humidity mode: how far below the target before it turns back on.
     #[serde(default = "default_band")]
     pub band_rh: f64,
+    /// Hours of misting a full tank lasts; drives the water estimate.
+    #[serde(default = "default_tank_hours")]
+    pub tank_hours: f64,
 }
 
 impl Default for Settings {
@@ -81,6 +88,7 @@ impl Default for Settings {
             target_rh_day: default_target(),
             target_rh_night: default_target(),
             band_rh: default_band(),
+            tank_hours: default_tank_hours(),
         }
     }
 }
@@ -121,6 +129,9 @@ impl Settings {
         }
         if !(1.0..=20.0).contains(&self.band_rh) {
             return Err("band_rh must be between 1 and 20 %".into());
+        }
+        if !(2.0..=200.0).contains(&self.tank_hours) {
+            return Err("tank_hours must be between 2 and 200".into());
         }
         Ok(())
     }
@@ -187,7 +198,13 @@ pub fn apply_patch(current: &Settings, patch: &Value) -> Result<Settings, String
     for (k, val) in fields {
         if !matches!(
             k.as_str(),
-            "mode" | "plug_url" | "periods" | "target_rh_day" | "target_rh_night" | "band_rh"
+            "mode"
+                | "plug_url"
+                | "periods"
+                | "target_rh_day"
+                | "target_rh_night"
+                | "band_rh"
+                | "tank_hours"
         ) {
             return Err(format!("unknown humidifier setting {k:?}"));
         }
@@ -212,7 +229,8 @@ pub const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS humidifier_settings (
         output INTEGER NOT NULL,
         apower REAL
     );
-    CREATE INDEX IF NOT EXISTS idx_humidifier_samples_ts ON humidifier_samples(ts);";
+    CREATE INDEX IF NOT EXISTS idx_humidifier_samples_ts ON humidifier_samples(ts);
+    CREATE TABLE IF NOT EXISTS humidifier_refills (ts INTEGER NOT NULL);";
 
 pub fn load(conn: &Connection) -> Settings {
     conn.query_row(
@@ -285,6 +303,91 @@ pub fn intervals(conn: &Connection, from: i64, to: i64, running: bool) -> Vec<(i
         out.push((start, (prev + 60).min(to)));
     }
     out
+}
+
+// ---------------------------------------------------------------------------
+// Water tank estimate
+// ---------------------------------------------------------------------------
+
+/// The tank has no level sensor, so the water left is estimated from the
+/// misting time since the last refill against `tank_hours`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Tank {
+    pub last_refill_ts: i64,
+    /// Hours misted since the refill.
+    pub misted_h: f64,
+    /// Estimated water left, 0–100.
+    pub pct: f64,
+    /// Misting hours left.
+    pub hours_left: f64,
+    /// Days left at the expected daily use; None when there is no use to go on.
+    pub days_left: Option<f64>,
+    /// Expected misting hours per day: the schedule's, or the last 3 days'.
+    pub daily_h: Option<f64>,
+}
+
+pub fn record_refill(conn: &Connection, ts: i64) -> Result<(), String> {
+    conn.execute("INSERT INTO humidifier_refills (ts) VALUES (?1)", [ts])
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+pub fn last_refill(conn: &Connection) -> Option<i64> {
+    conn.query_row("SELECT MAX(ts) FROM humidifier_refills", [], |r| r.get(0))
+        .ok()
+        .flatten()
+}
+
+fn misted_secs(conn: &Connection, from: i64, to: i64) -> i64 {
+    intervals(conn, from, to, true)
+        .iter()
+        .map(|(a, b)| b - a)
+        .sum()
+}
+
+/// Expected misting seconds per day. On a schedule, the schedule's minutes
+/// (assumes it mists whenever it is on); otherwise the average of the last
+/// three days, or of what history there is if less.
+fn daily_secs(conn: &Connection, s: &Settings, now: i64) -> Option<f64> {
+    match s.mode.as_str() {
+        "schedule" => {
+            let m: u32 = s.periods.iter().map(|p| p.minutes).sum();
+            (m > 0).then(|| f64::from(m) * 60.0)
+        }
+        "off" => None,
+        _ => {
+            let from = now - 3 * 86_400;
+            let first: Option<i64> = conn
+                .query_row(
+                    "SELECT MIN(ts) FROM humidifier_samples WHERE ts >= ?1",
+                    [from],
+                    |r| r.get(0),
+                )
+                .ok()
+                .flatten();
+            let span = (now - first?).max(3600) as f64;
+            let used = misted_secs(conn, from, now) as f64;
+            (used > 0.0).then(|| used / span * 86_400.0)
+        }
+    }
+}
+
+/// The estimate, or None before the first refill is recorded.
+pub fn tank(conn: &Connection, s: &Settings, now: i64) -> Option<Tank> {
+    let refill = last_refill(conn)?;
+    let misted = misted_secs(conn, refill, now) as f64;
+    let cap = s.tank_hours * 3600.0;
+    let left = (cap - misted).max(0.0);
+    let daily = daily_secs(conn, s, now);
+    let r1 = |v: f64| (v * 10.0).round() / 10.0;
+    Some(Tank {
+        last_refill_ts: refill,
+        misted_h: r1(misted / 3600.0),
+        pct: (left / cap * 100.0).round(),
+        hours_left: r1(left / 3600.0),
+        days_left: daily.map(|d| r1(left / d)),
+        daily_h: daily.map(|d| r1(d / 3600.0)),
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -610,6 +713,37 @@ mod tests {
             intervals(&conn, 0, 3000, true),
             vec![(120, 240), (300, 360), (2000, 2060)]
         );
+    }
+
+    #[test]
+    fn tank_estimate_counts_misting_since_the_refill() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let mut s = sched(&[("14:00", 30)]);
+        assert_eq!(tank(&conn, &s, 10_000), None, "no refill recorded yet");
+        record_refill(&conn, 0).unwrap();
+        // Two hours misting, minute samples.
+        for m in 0..=120 {
+            conn.execute(
+                "INSERT INTO humidifier_samples (ts, output, apower) VALUES (?1, 1, 300.0)",
+                [m * 60],
+            )
+            .unwrap();
+        }
+        let t = tank(&conn, &s, 7300).unwrap();
+        assert_eq!(t.misted_h, 2.0);
+        assert_eq!(t.pct, 95.0, "2 of 40 h used");
+        assert_eq!(t.hours_left, 38.0);
+        assert_eq!(t.daily_h, Some(0.5), "30 min a day on the schedule");
+        assert_eq!(t.days_left, Some(76.0));
+        s.mode = "off".into();
+        assert_eq!(tank(&conn, &s, 7300).unwrap().days_left, None);
+        s.mode = "on".into();
+        let t = tank(&conn, &s, 7300).unwrap();
+        assert!(t.days_left.unwrap() < 2.0, "misting all the time: {t:?}");
+        // A refill starts the count again.
+        record_refill(&conn, 7300).unwrap();
+        assert_eq!(tank(&conn, &s, 7300).unwrap().pct, 100.0);
     }
 
     // -- controller ----------------------------------------------------------

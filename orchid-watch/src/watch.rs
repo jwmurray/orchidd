@@ -81,12 +81,14 @@ pub enum Condition {
     /// The humidifier plug is on but the humidifier is not misting: most
     /// likely its water tank is empty.
     HumidifierIdle,
+    /// The humidifier's estimated water is running low: refill ahead of time.
+    HumidifierLow,
 }
 
 impl Condition {
     /// The conditions read off orchidd's own alert state. `RelayDown` is not
     /// among them: it is evaluated only when the admin channel exists.
-    pub const ALL: [Condition; 7] = [
+    pub const ALL: [Condition; 8] = [
         Condition::OrchiddDown,
         Condition::SensorStale,
         Condition::PlugUnreachable,
@@ -94,14 +96,16 @@ impl Condition {
         Condition::TooHot,
         Condition::TooCold,
         Condition::HumidifierIdle,
+        Condition::HumidifierLow,
     ];
 
     /// How long the condition must hold, unbroken, before anyone is told.
     pub fn hold_secs(self) -> i64 {
         match self {
             Condition::BelowSetpoint => 10 * 60,
-            // Long enough to ride out a refill or a brief pause in misting.
-            Condition::HumidifierIdle => 15 * 60,
+            // Short: a scheduled run may last only half an hour.
+            Condition::HumidifierIdle => 5 * 60,
+            Condition::HumidifierLow => 0,
             // The staleness window is already the debounce.
             Condition::RelayDown => 0,
             // The room is outside the safe range: say so now.
@@ -114,6 +118,8 @@ impl Condition {
     pub fn repeat_secs(self, cfg: &WatchConfig) -> i64 {
         match self {
             Condition::TooHot | Condition::TooCold => 60 * 60,
+            // A reminder twice a day is enough for a tank with days left.
+            Condition::HumidifierLow => 12 * 60 * 60,
             _ => cfg.repeat_min * 60,
         }
     }
@@ -128,6 +134,7 @@ impl Condition {
             Condition::TooCold => "too_cold",
             Condition::RelayDown => "relay_down",
             Condition::HumidifierIdle => "humidifier_idle",
+            Condition::HumidifierLow => "humidifier_low",
         }
     }
 }
@@ -366,8 +373,21 @@ pub fn derive(
             _ => Clear,
         },
     );
+    out.insert(
+        Condition::HumidifierLow,
+        match (s.tank_pct, s.tank_days_left) {
+            (None, _) => Unknown,
+            (Some(p), d) if p < LOW_TANK_PCT || d.is_some_and(|d| d < LOW_TANK_DAYS) => Raised,
+            _ => Clear,
+        },
+    );
     out
 }
+
+/// Text about the humidifier's water below this estimated percentage …
+const LOW_TANK_PCT: f64 = 15.0;
+/// … or with fewer than this many days left at the expected use.
+const LOW_TANK_DAYS: f64 = 2.0;
 
 /// Is the iMessage relay on the iMac checking in? Unknown while orchidd
 /// itself is unreachable (that is `orchidd_down`'s job).
@@ -443,6 +463,9 @@ pub fn compose(cond: Condition, kind: Kind, cx: &Ctx) -> (String, String) {
     if cond == Condition::HumidifierIdle {
         return compose_humidifier(kind, cx);
     }
+    if cond == Condition::HumidifierLow {
+        return compose_tank(kind, cx);
+    }
     if kind == Kind::Recovery {
         let heater = cx
             .status
@@ -455,6 +478,7 @@ pub fn compose(cond: Condition, kind: Kind, cx: &Ctx) -> (String, String) {
             Condition::BelowSetpoint | Condition::TooHot | Condition::TooCold => "Back to normal",
             Condition::RelayDown => unreachable!("composed by compose_relay"),
             Condition::HumidifierIdle => unreachable!("composed by compose_humidifier"),
+            Condition::HumidifierLow => unreachable!("composed by compose_tank"),
         };
         let mut msg = format!("{lead}: {temp_txt}{heater}.");
         if cx.status.is_some_and(|s| s.mode == "off") {
@@ -525,6 +549,7 @@ pub fn compose(cond: Condition, kind: Kind, cx: &Ctx) -> (String, String) {
         }
         Condition::RelayDown => unreachable!("composed by compose_relay"),
         Condition::HumidifierIdle => unreachable!("composed by compose_humidifier"),
+        Condition::HumidifierLow => unreachable!("composed by compose_tank"),
         Condition::TooHot => {
             let s = cx.status.expect("too_hot needs a status");
             let high = cx
@@ -570,8 +595,32 @@ fn compose_humidifier(kind: Kind, cx: &Ctx) -> (String, String) {
         .map_or(String::new(), |w| format!(" (it draws only {w:.1} W)"));
     let title = "Humidifier not misting".to_string();
     let msg = format!(
-        "The humidifier is switched on but has not misted for 15 min{watts}. \
+        "The humidifier is switched on but has not misted for 5 min{watts}. \
          The water tank is probably empty — refill it and it starts again by itself."
+    );
+    if kind == Kind::Repeat {
+        (format!("Still: {title}"), msg)
+    } else {
+        (title, msg)
+    }
+}
+
+/// The humidifier's estimated water is low.
+fn compose_tank(kind: Kind, cx: &Ctx) -> (String, String) {
+    if kind == Kind::Recovery {
+        return ("Humidifier OK".into(), "Humidifier tank refilled.".into());
+    }
+    let s = cx.status;
+    let pct = s
+        .and_then(|s| s.tank_pct)
+        .map_or("little".to_string(), |p| format!("about {p:.0}%"));
+    let days = s.and_then(|s| s.tank_days_left).map_or(String::new(), |d| {
+        format!(", ~{d:.1} days at the current use")
+    });
+    let title = "Humidifier water low".to_string();
+    let msg = format!(
+        "The humidifier tank has {pct} water left{days}. Refill it, then tap \
+         Refilled on the Humidifier tab of the Orchid app."
     );
     if kind == Kind::Repeat {
         (format!("Still: {title}"), msg)
@@ -1666,14 +1715,45 @@ mod tests {
     }
 
     #[test]
-    fn humidifier_on_but_idle_for_15_min_says_the_tank_may_be_empty() {
+    fn low_water_texts_ahead_of_time_and_clears_on_refill() {
+        let (w, mut wt) = rig(MIDNIGHT_DENVER + H, false);
+        let tank = |w: &W, pct: Option<f64>, days: Option<f64>| {
+            let mut w = w.borrow_mut();
+            let st = w.status.as_mut().unwrap();
+            st.tank_pct = pct;
+            st.tank_days_left = days;
+        };
+        tank(&w, Some(40.0), Some(30.0));
+        run(&w, &mut wt, 3);
+        assert!(sms(&w).is_empty());
+        tank(&w, Some(30.0), Some(1.5)); // under two days at this use
+        run(&w, &mut wt, 1);
+        let s = sms(&w);
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].0, "Humidifier water low");
+        assert!(
+            s[0].1.contains("30%") && s[0].1.contains("1.5 days"),
+            "{}",
+            s[0].1
+        );
+        assert!(s[0].1.contains("Refilled"), "{}", s[0].1);
+        tank(&w, Some(100.0), Some(80.0));
+        run(&w, &mut wt, 1);
+        assert_eq!(sms(&w)[1].1, "Humidifier tank refilled.");
+        tank(&w, Some(10.0), None); // no daily use to go on: the percentage decides
+        run(&w, &mut wt, 1);
+        assert_eq!(sms(&w).len(), 3);
+    }
+
+    #[test]
+    fn humidifier_on_but_idle_for_5_min_says_the_tank_may_be_empty() {
         let (w, mut wt) = rig(MIDNIGHT_DENVER + H, false);
         humid(&w, Some(true), Some(true), Some(290.0));
         run(&w, &mut wt, 5);
         assert!(sms(&w).is_empty(), "misting: nothing to say");
         humid(&w, Some(true), Some(false), Some(2.4));
-        run(&w, &mut wt, 15);
-        assert!(sms(&w).is_empty(), "a quarter hour of grace");
+        run(&w, &mut wt, 5);
+        assert!(sms(&w).is_empty(), "five minutes of grace");
         run(&w, &mut wt, 1);
         let s = sms(&w);
         assert_eq!(s.len(), 1);

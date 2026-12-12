@@ -187,9 +187,10 @@ struct HumidifierSettings: Codable, Equatable {
     var targetRhDay: Double
     var targetRhNight: Double
     var bandRh: Double
+    var tankHours: Double
 
     enum CodingKeys: String, CodingKey {
-        case mode, periods, bandRh = "band_rh"
+        case mode, periods, bandRh = "band_rh", tankHours = "tank_hours"
         case targetRhDay = "target_rh_day", targetRhNight = "target_rh_night"
     }
 }
@@ -214,9 +215,28 @@ struct HumidifierStatus: Decodable, Equatable {
     }
 }
 
+/// The water estimate; the tank has no level sensor.
+struct HumidifierTank: Decodable, Equatable {
+    let lastRefillTs: Int64
+    let mistedH: Double
+    let pct: Double
+    let hoursLeft: Double
+    let daysLeft: Double?
+    let dailyH: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case lastRefillTs = "last_refill_ts", mistedH = "misted_h", pct
+        case hoursLeft = "hours_left", daysLeft = "days_left", dailyH = "daily_h"
+    }
+
+    var lastRefill: Date { Date(timeIntervalSince1970: Double(lastRefillTs)) }
+}
+
 struct HumidifierState: Decodable, Equatable {
     let settings: HumidifierSettings
     let status: HumidifierStatus
+    /// Nil until the first refill is recorded.
+    var tank: HumidifierTank? = nil
 }
 
 enum Duration_ {
@@ -364,6 +384,15 @@ struct OrchidClient {
     func schedule() async throws -> Schedule { try await get("/api/settings") }
 
     func humidifier() async throws -> HumidifierState { try await get("/api/humidifier") }
+
+    func refilled() async throws -> HumidifierState {
+        var req = URLRequest(url: try url("/api/humidifier/refill"))
+        req.httpMethod = "POST"
+        req.timeoutInterval = 15
+        let (data, resp) = try await session.data(for: req)
+        try check(resp, data)
+        return try JSONDecoder().decode(HumidifierState.self, from: data)
+    }
 
     func save(_ settings: HumidifierSettings) async throws -> HumidifierState {
         var req = URLRequest(url: try url("/api/humidifier"))

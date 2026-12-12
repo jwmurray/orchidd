@@ -8,6 +8,8 @@ struct HumidifierView: View {
     @State private var loaded: HumidifierSettings?
     @State private var draft: HumidifierSettings?
     @State private var status: HumidifierStatus?
+    @State private var tank: HumidifierTank?
+    @State private var confirmRefill = false
     @State private var message: (text: String, ok: Bool)?
     @State private var saving = false
 
@@ -19,6 +21,7 @@ struct HumidifierView: View {
                         .foregroundStyle(message.ok ? .green : .red)
                 }
                 if let status { statusSection(status) }
+                if loaded != nil { tankSection }
                 if draft != nil {
                     Section {
                         Picker("Mode", selection: bind(\.mode)) {
@@ -74,6 +77,57 @@ struct HumidifierView: View {
             if let err = st.plugError {
                 Text(err).font(.footnote).foregroundStyle(.red)
             }
+        }
+    }
+
+    private var tankSection: some View {
+        Section {
+            if let t = tank {
+                VStack(alignment: .leading, spacing: 6) {
+                    ProgressView(value: t.pct, total: 100)
+                        .tint(t.pct < 15 || (t.daysLeft ?? 99) < 2 ? .red : Color.mist)
+                    Text(tankLine(t)).font(.subheadline)
+                }
+                LabeledContent("Misted since refill", value: String(format: "%.1f h", t.mistedH))
+                LabeledContent("Last refilled", value: t.lastRefill.formatted(date: .abbreviated, time: .shortened))
+            } else {
+                Text("Tap Refilled after filling the tank to start the estimate.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            Button {
+                confirmRefill = true
+            } label: {
+                Label("Refilled", systemImage: "drop.fill")
+            }
+            .confirmationDialog("Mark the tank full?", isPresented: $confirmRefill, titleVisibility: .visible) {
+                Button("The tank is full") { Task { await refill() } }
+            }
+            if draft != nil {
+                Stepper(value: bind(\.tankHours), in: 2...200, step: 1) {
+                    LabeledContent("A full tank lasts", value: "\(Int(draft?.tankHours ?? 0)) h")
+                }
+            }
+        } header: {
+            Text("Water tank")
+        } footer: {
+            Text("An estimate from misting time; the humidifier has no level sensor. You get a text under 15% or 2 days left. After a tank runs dry, set \"A full tank lasts\" to the hours misted.")
+        }
+    }
+
+    private func tankLine(_ t: HumidifierTank) -> String {
+        var s = "About \(Int(t.pct))% left · \(String(format: "%.1f", t.hoursLeft)) h of misting"
+        if let d = t.daysLeft { s += String(format: " · ~%.1f days", d) }
+        return s
+    }
+
+    private func refill() async {
+        do {
+            let st = try await client.refilled()
+            tank = st.tank
+            status = st.status
+            message = ("Tank marked full.", true)
+        } catch {
+            message = (error.localizedDescription, false)
         }
     }
 
@@ -180,6 +234,7 @@ struct HumidifierView: View {
         do {
             let st = try await client.humidifier()
             status = st.status
+            tank = st.tank
             // Polling refreshes the status, never an edit in progress.
             if !keepDraft || draft == nil || draft == loaded {
                 draft = st.settings
@@ -200,6 +255,7 @@ struct HumidifierView: View {
             loaded = st.settings
             self.draft = st.settings
             status = st.status
+            tank = st.tank
             message = ("Saved.", true)
         } catch {
             message = (error.localizedDescription, false)
