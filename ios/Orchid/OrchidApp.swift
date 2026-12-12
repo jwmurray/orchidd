@@ -16,6 +16,9 @@ struct RootView: View {
             GraphView(client: OrchidClient(base: server))
                 .tabItem { Label("Graph", systemImage: "chart.xyaxis.line") }
                 .tag("graph")
+            HumidifierView(client: OrchidClient(base: server))
+                .tabItem { Label("Humidifier", systemImage: "humidifier.and.droplets") }
+                .tag("humidifier")
             SettingsView(client: OrchidClient(base: server), server: $server)
                 .tabItem { Label("Settings", systemImage: "gearshape") }
                 .tag("settings")
@@ -30,6 +33,8 @@ extension Color {
     static let temp = Color(red: 0.84, green: 0.20, blue: 0.16)
     static let hum = Color(red: 0.11, green: 0.42, blue: 0.85)
     static let heat = Color(red: 0.94, green: 0.55, blue: 0.0)
+    /// The humidifier, purple because blue is the humidity line.
+    static let mist = Color(red: 0.55, green: 0.27, blue: 0.80)
     /// Graph shading, matching the web page's day and night bands.
     static let day = Color(red: 0.99, green: 0.93, blue: 0.80).opacity(0.7)
     static let night = Color(red: 0.91, green: 0.92, blue: 0.99).opacity(0.8)
@@ -49,6 +54,15 @@ enum Fmt {
 
     /// Below this the plug is on but nothing is plugged into it.
     static let heaterDrawMinW = 5.0
+
+    static func humidifier(_ st: HumidifierStatus) -> String {
+        if st.plugError != nil { return "Plug not answering" }
+        guard let on = st.on else { return "Unknown" }
+        guard on else { return "Off" }
+        guard let w = st.apowerW else { return "On" }
+        if w < 10 { return "On — humidifier idle (\(String(format: "%.1f", w)) W)" }
+        return "On · misting · \(Int(w.rounded())) W"
+    }
 
     static func heater(_ st: Status) -> String {
         if st.mode == "off" { return "Off (mode off)" }

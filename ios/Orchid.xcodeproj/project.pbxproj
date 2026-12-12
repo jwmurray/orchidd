@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		16DD15AC22C5250D93BFF98A /* HumidifierView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB1145971704439B61C80181 /* HumidifierView.swift */; };
 		4C41D29BBA1CB13FE8A656E1 /* OrchidTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A43E65F8682AE871502453F3 /* OrchidTests.swift */; };
 		6DC1466A462BA2D73B596C3A /* API.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6BD49B3F910862364E8DF5A /* API.swift */; };
 		729981DE5A2FE5E9263990D2 /* OrchidApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59D06A0113F21A8E424784DE /* OrchidApp.swift */; };
@@ -33,6 +34,7 @@
 		A43E65F8682AE871502453F3 /* OrchidTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrchidTests.swift; sourceTree = "<group>"; };
 		A4A0596E483196462DACF015 /* GraphView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GraphView.swift; sourceTree = "<group>"; };
 		A75DC6F54747F9E067F46071 /* Orchid.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Orchid.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		AB1145971704439B61C80181 /* HumidifierView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HumidifierView.swift; sourceTree = "<group>"; };
 		B4515D81F1E3DFDBDE3F0B6C /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		B64BEC9E45A2A5D470595BC5 /* OrchidTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = OrchidTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		C6BD49B3F910862364E8DF5A /* API.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = API.swift; sourceTree = "<group>"; };
@@ -54,6 +56,7 @@
 				C6BD49B3F910862364E8DF5A /* API.swift */,
 				B4515D81F1E3DFDBDE3F0B6C /* Assets.xcassets */,
 				A4A0596E483196462DACF015 /* GraphView.swift */,
+				AB1145971704439B61C80181 /* HumidifierView.swift */,
 				5650AC21EB6A189CCE1AEE36 /* NumbersView.swift */,
 				59D06A0113F21A8E424784DE /* OrchidApp.swift */,
 				80791B10EE1DF5659E723668 /* SettingsView.swift */,
@@ -182,6 +185,7 @@
 			files = (
 				6DC1466A462BA2D73B596C3A /* API.swift in Sources */,
 				EA7AAB8F98BFECD9BAB49A83 /* GraphView.swift in Sources */,
+				16DD15AC22C5250D93BFF98A /* HumidifierView.swift in Sources */,
 				FFAAF9A4DC41B4C25CDD9F3F /* NumbersView.swift in Sources */,
 				729981DE5A2FE5E9263990D2 /* OrchidApp.swift in Sources */,
 				F0FC909C27847A6A8FD689B7 /* SettingsView.swift in Sources */,

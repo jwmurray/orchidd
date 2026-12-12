@@ -22,6 +22,7 @@ struct GraphView: View {
     @State private var latest: (tempF: Double, hum: Double?)?
     @State private var heater = HeaterIntervals(intervals: [])
     @State private var status: Status?
+    @State private var humid: HumidifierStatus?
     @State private var settings: ThermostatSettings?
     @State private var schedule: Schedule?
     @State private var window = (from: Date(), to: Date())
@@ -48,6 +49,10 @@ struct GraphView: View {
                     chartTitle("Heater plug", status.map(Fmt.heater) ?? "—", .heat)
                     heaterChart.frame(height: 70)
                     Text(heaterSummary).font(.footnote).foregroundStyle(.secondary)
+
+                    chartTitle("Humidifier plug", humid.map(Fmt.humidifier) ?? "—", .mist)
+                    plugChart(heater.humidifierPlug, .mist).frame(height: 70)
+                    Text(humidifierSummary).font(.footnote).foregroundStyle(.secondary)
                 }
                 .padding()
             }
@@ -83,6 +88,16 @@ struct GraphView: View {
         let on = heater.onSeconds(from: window.from, to: window.to)
         let period = "the last \(range.label)"
         return on > 0 ? "On \(Duration_.text(on)) during \(period)." : "Off for \(period)."
+    }
+
+    private var humidifierSummary: String {
+        let on = heater.humidifierPlug.onSeconds(from: window.from, to: window.to)
+        let period = "the last \(range.label)"
+        return on > 0 ? "On \(Duration_.text(on)) during \(period)." : "Off for \(period)."
+    }
+
+    private var mistingPeriods: [ClosedRange<Date>] {
+        heater.mistingClipped(from: window.from, to: window.to)
     }
 
     private var heatingPeriods: [ClosedRange<Date>] {
@@ -122,11 +137,19 @@ struct GraphView: View {
     }
 
     private var humidityChart: some View {
-        Chart(points) { p in
-            if let v = p.hum {
-                LineMark(x: .value("Time", p.date), y: .value("%RH", v))
-                    .foregroundStyle(Color.hum)
-                    .interpolationMethod(.monotone)
+        Chart {
+            // Shaded while the humidifier mists, as the temperature chart is
+            // while the heater heats.
+            ForEach(Array(mistingPeriods.enumerated()), id: \.offset) { _, r in
+                RectangleMark(xStart: .value("On", r.lowerBound), xEnd: .value("Off", r.upperBound))
+                    .foregroundStyle(Color.mist.opacity(0.22))
+            }
+            ForEach(points) { p in
+                if let v = p.hum {
+                    LineMark(x: .value("Time", p.date), y: .value("%RH", v))
+                        .foregroundStyle(Color.hum)
+                        .interpolationMethod(.monotone)
+                }
             }
         }
         .chartXScale(domain: window.from...window.to)
@@ -134,11 +157,13 @@ struct GraphView: View {
         .chartXAxis { timeAxis }
     }
 
-    private var heaterChart: some View {
-        let steps = heater.stepPoints(from: window.from, to: window.to)
+    private var heaterChart: some View { plugChart(heater, .heat) }
+
+    private func plugChart(_ plug: HeaterIntervals, _ color: Color) -> some View {
+        let steps = plug.stepPoints(from: window.from, to: window.to)
         return Chart(Array(steps.enumerated()), id: \.offset) { _, s in
             LineMark(x: .value("Time", s.date), y: .value("Plug", s.on))
-                .foregroundStyle(Color.heat)
+                .foregroundStyle(color)
                 .lineStyle(StrokeStyle(lineWidth: 2))
         }
         .chartXScale(domain: window.from...window.to)
@@ -186,6 +211,7 @@ struct GraphView: View {
             latest = series.latestBlu
             heater = intervals
             status = current
+            humid = try? await client.humidifier().status
             settings = try? await client.settings()
             schedule = try? await client.schedule()
             error = nil

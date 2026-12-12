@@ -8,6 +8,7 @@
 
 mod blu;
 mod forecast;
+mod humidifier;
 mod sensor_config;
 mod thermostat;
 
@@ -57,6 +58,10 @@ struct AppState {
     last_insert: Arc<AtomicI64>,
     /// What the thermostat controller last saw and did.
     heater: Arc<Mutex<thermostat::ControllerStatus>>,
+    /// What the humidifier controller last saw and did.
+    humidifier: Arc<Mutex<humidifier::Status>>,
+    /// Makes the humidifier controller enforce the schedule now.
+    humidifier_wake: Arc<tokio::sync::Notify>,
     /// Wakes the controller early, e.g. right after settings change.
     wake: Arc<tokio::sync::Notify>,
     /// ORCHIDD_RELAY_ALIVE: the heartbeat file the iMessage relay touches.
@@ -170,6 +175,8 @@ async fn main() {
     conn.execute_batch(blu::BLU_SCHEMA)
         .expect("init blu schema");
     thermostat::init_schema(&conn).expect("init thermostat schema");
+    conn.execute_batch(humidifier::SCHEMA)
+        .expect("init humidifier schema");
     // ORCHIDD_PLUG_URL only seeds the first run; afterwards plug_url lives in
     // the settings table and is edited through the API.
     let plug_url = env_or("ORCHIDD_PLUG_URL", thermostat::DEFAULT_PLUG_URL);
@@ -181,6 +188,8 @@ async fn main() {
         last: Arc::new(Mutex::new(LastReading::default())),
         last_insert: Arc::new(AtomicI64::new(0)),
         heater: Arc::new(Mutex::new(thermostat::ControllerStatus::default())),
+        humidifier: Arc::new(Mutex::new(humidifier::Status::default())),
+        humidifier_wake: Arc::new(tokio::sync::Notify::new()),
         wake: Arc::new(tokio::sync::Notify::new()),
         blu_last_packet: Arc::new(Mutex::new(None)),
         relay_alive: std::env::var("ORCHIDD_RELAY_ALIVE")
@@ -197,6 +206,12 @@ async fn main() {
     );
     tokio::spawn(thermostat::run(controller, state.wake.clone()));
     tokio::spawn(forecast::run(state.db.clone()));
+    let humid = humidifier::Controller::new(
+        thermostat::ShellyPlug::new(),
+        state.db.clone(),
+        state.humidifier.clone(),
+    );
+    tokio::spawn(humidifier::run(humid, state.humidifier_wake.clone()));
 
     let app = Router::new()
         .route("/", get(|| async { Html(INDEX_HTML) }))
@@ -210,6 +225,10 @@ async fn main() {
         .route("/api/status", get(api_status))
         .route("/api/settings", get(api_settings_get).put(api_settings_put))
         .route("/api/heater", get(api_heater))
+        .route(
+            "/api/humidifier",
+            get(api_humidifier_get).put(api_humidifier_put),
+        )
         .route("/api/forecast", get(api_forecast))
         .route("/api/blu", post(api_blu))
         // Progressive-web-app assets, so the graph installs to a phone's home
@@ -626,6 +645,50 @@ async fn api_settings_put(
     }
 }
 
+/// The humidifier's schedule and what its plug is doing.
+fn humidifier_json(state: &AppState) -> Value {
+    let settings = humidifier::load(&state.db.lock().unwrap());
+    let status = state.humidifier.lock().unwrap().clone();
+    json!({ "settings": settings, "status": status })
+}
+
+async fn api_humidifier_get(State(state): State<AppState>) -> impl IntoResponse {
+    Json(humidifier_json(&state))
+}
+
+/// Partial update of the humidifier settings (`mode`, `periods`, `plug_url`).
+/// The schedule is enforced at once; the reply is the same shape as GET, read
+/// after the controller has acted.
+async fn api_humidifier_put(
+    State(state): State<AppState>,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    let bad =
+        |msg: String| (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response();
+    let patch: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return bad(format!("body is not valid JSON: {e}")),
+    };
+    let saved = {
+        let db = state.db.lock().unwrap();
+        humidifier::apply_patch(&humidifier::load(&db), &patch)
+            .and_then(|next| humidifier::save(&db, &next))
+    };
+    if let Err(e) = saved {
+        return bad(e);
+    }
+    let before = state.humidifier.lock().unwrap().last_run_ts;
+    state.humidifier_wake.notify_one();
+    // Give the controller a moment so the reply shows the plug after the change.
+    for _ in 0..30 {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        if state.humidifier.lock().unwrap().last_run_ts != before {
+            break;
+        }
+    }
+    Json(humidifier_json(&state)).into_response()
+}
+
 /// Forecast high against the room's high and low, one row per day, newest
 /// first: the record for learning how warm a forecast day makes the room.
 async fn api_forecast(
@@ -653,15 +716,23 @@ async fn api_heater(
     let ms = |v: Vec<(i64, i64)>| -> Vec<[i64; 2]> {
         v.iter().map(|(a, b)| [a * 1000, b * 1000]).collect()
     };
-    let (on, heating) = {
+    let (on, heating, humid_on, misting) = {
         let conn = state.db.lock().unwrap();
         (
             thermostat::heater_intervals(&conn, cutoff, now),
             thermostat::heating_intervals(&conn, cutoff, now),
+            humidifier::intervals(&conn, cutoff, now, false),
+            humidifier::intervals(&conn, cutoff, now, true),
         )
     };
-    // `intervals`: plug switched on. `heating`: heater drawing power.
-    Json(json!({ "intervals": ms(on), "heating": ms(heating) }))
+    // `intervals`: heater plug on. `heating`: heater drawing power.
+    // `humidifier`: humidifier plug on. `misting`: humidifier drawing power.
+    Json(json!({
+        "intervals": ms(on),
+        "heating": ms(heating),
+        "humidifier": ms(humid_on),
+        "misting": ms(misting),
+    }))
 }
 
 #[cfg(test)]

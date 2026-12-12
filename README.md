@@ -190,7 +190,9 @@ alert so something else can act on it.
 | `GET /api/status`        | `temp_f, humidity, reading_ts, reading_age_s, period, setpoint_f, off_at_f, heater_on, apower_w, controller_reason, plug_error, mode, alert, forecast_high_f, forecast_enabled, forecast_age_s` |
 | `GET /api/settings`      | All settings.                                               |
 | `PUT /api/settings`      | JSON object with any subset of settings. Validated as a whole; `400 {"error": "..."}` and nothing saved on failure. |
-| `GET /api/heater?days=N` | Heater-on intervals, `{"intervals": [[startMs, endMs], ...]}`. |
+| `GET /api/heater?days=N` | Plug intervals as `[[startMs, endMs], ...]`: `intervals` (heater plug on), `heating` (heater drawing), `humidifier` (humidifier plug on), `misting` (humidifier drawing ≥ 10 W). |
+| `GET /api/humidifier` | `{"settings": {...}, "status": {...}}` for the humidifier plug (default `http://192.168.0.137`). |
+| `PUT /api/humidifier` | Patch any of `mode` (`schedule`, `humidity`, `on`, `off`), `periods` (up to 24 `{"start": "HH:MM", "minutes": 1–720}`, daily), `target_rh_day`, `target_rh_night` (20–95, day/night are the thermostat's), `band_rh` (hysteresis, 1–20; on below target − band, off at target), `plug_url`. Enforced at once. orchidd switches only when the wanted state changes, so the plug's own button holds until the next change; a plug restart (power cut) is re-enforced. |
 
 `alert` is `null` or `{kind, detail}` with `kind` one of `plug_unreachable`,
 `sensor_stale`, or `below_setpoint` (temperature more than `alert_below_f`
