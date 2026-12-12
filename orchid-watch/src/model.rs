@@ -31,6 +31,14 @@ pub struct Status {
     /// Seconds since the relay last checked in; None if it never has.
     #[serde(default)]
     pub relay_age_s: Option<i64>,
+    /// The humidifier plug is on. None from an orchidd without a humidifier.
+    #[serde(default)]
+    pub humidifier_on: Option<bool>,
+    /// The humidifier is misting; None right after a switch.
+    #[serde(default)]
+    pub humidifier_running: Option<bool>,
+    #[serde(default)]
+    pub humidifier_w: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

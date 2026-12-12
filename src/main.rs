@@ -602,6 +602,10 @@ async fn api_status(State(state): State<AppState>) -> impl IntoResponse {
     let watched = state.relay_alive.as_deref();
     v["relay_watched"] = json!(watched.is_some());
     v["relay_age_s"] = json!(relay_age(watched, SystemTime::now()));
+    let h = state.humidifier.lock().unwrap().clone();
+    v["humidifier_on"] = json!(h.on);
+    v["humidifier_running"] = json!(h.running);
+    v["humidifier_w"] = json!(h.apower_w);
     Json(v)
 }
 

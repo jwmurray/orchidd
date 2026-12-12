@@ -78,24 +78,30 @@ pub enum Condition {
     TooCold,
     /// Rose Marie's iMessage relay has stopped checking in. Admin channel only.
     RelayDown,
+    /// The humidifier plug is on but the humidifier is not misting: most
+    /// likely its water tank is empty.
+    HumidifierIdle,
 }
 
 impl Condition {
     /// The conditions read off orchidd's own alert state. `RelayDown` is not
     /// among them: it is evaluated only when the admin channel exists.
-    pub const ALL: [Condition; 6] = [
+    pub const ALL: [Condition; 7] = [
         Condition::OrchiddDown,
         Condition::SensorStale,
         Condition::PlugUnreachable,
         Condition::BelowSetpoint,
         Condition::TooHot,
         Condition::TooCold,
+        Condition::HumidifierIdle,
     ];
 
     /// How long the condition must hold, unbroken, before anyone is told.
     pub fn hold_secs(self) -> i64 {
         match self {
             Condition::BelowSetpoint => 10 * 60,
+            // Long enough to ride out a refill or a brief pause in misting.
+            Condition::HumidifierIdle => 15 * 60,
             // The staleness window is already the debounce.
             Condition::RelayDown => 0,
             // The room is outside the safe range: say so now.
@@ -121,6 +127,7 @@ impl Condition {
             Condition::TooHot => "too_hot",
             Condition::TooCold => "too_cold",
             Condition::RelayDown => "relay_down",
+            Condition::HumidifierIdle => "humidifier_idle",
         }
     }
 }
@@ -351,6 +358,14 @@ pub fn derive(
         },
     );
     out.insert(Condition::TooCold, cold);
+    out.insert(
+        Condition::HumidifierIdle,
+        match (s.humidifier_on, s.humidifier_running) {
+            (Some(true), Some(false)) => Raised,
+            (Some(true), None) => Unknown,
+            _ => Clear,
+        },
+    );
     out
 }
 
@@ -425,6 +440,9 @@ pub fn compose(cond: Condition, kind: Kind, cx: &Ctx) -> (String, String) {
     }
     let temp = cx.status.and_then(|s| s.temp_f);
     let temp_txt = temp.map_or("temperature unknown".to_string(), |t| format!("{t:.1}°F"));
+    if cond == Condition::HumidifierIdle {
+        return compose_humidifier(kind, cx);
+    }
     if kind == Kind::Recovery {
         let heater = cx
             .status
@@ -436,6 +454,7 @@ pub fn compose(cond: Condition, kind: Kind, cx: &Ctx) -> (String, String) {
             Condition::PlugUnreachable => "Heater plug answering again",
             Condition::BelowSetpoint | Condition::TooHot | Condition::TooCold => "Back to normal",
             Condition::RelayDown => unreachable!("composed by compose_relay"),
+            Condition::HumidifierIdle => unreachable!("composed by compose_humidifier"),
         };
         let mut msg = format!("{lead}: {temp_txt}{heater}.");
         if cx.status.is_some_and(|s| s.mode == "off") {
@@ -505,6 +524,7 @@ pub fn compose(cond: Condition, kind: Kind, cx: &Ctx) -> (String, String) {
             )
         }
         Condition::RelayDown => unreachable!("composed by compose_relay"),
+        Condition::HumidifierIdle => unreachable!("composed by compose_humidifier"),
         Condition::TooHot => {
             let s = cx.status.expect("too_hot needs a status");
             let high = cx
@@ -532,6 +552,27 @@ pub fn compose(cond: Condition, kind: Kind, cx: &Ctx) -> (String, String) {
             )
         }
     };
+    if kind == Kind::Repeat {
+        (format!("Still: {title}"), msg)
+    } else {
+        (title, msg)
+    }
+}
+
+/// The humidifier is switched on but not misting.
+fn compose_humidifier(kind: Kind, cx: &Ctx) -> (String, String) {
+    if kind == Kind::Recovery {
+        return ("Humidifier OK".into(), "Humidifier misting again.".into());
+    }
+    let watts = cx
+        .status
+        .and_then(|s| s.humidifier_w)
+        .map_or(String::new(), |w| format!(" (it draws only {w:.1} W)"));
+    let title = "Humidifier not misting".to_string();
+    let msg = format!(
+        "The humidifier is switched on but has not misted for 15 min{watts}. \
+         The water tank is probably empty — refill it and it starts again by itself."
+    );
     if kind == Kind::Repeat {
         (format!("Still: {title}"), msg)
     } else {
@@ -1016,6 +1057,7 @@ mod tests {
             alert: None,
             relay_watched: false,
             relay_age_s: None,
+            ..Default::default()
         }
     }
 
@@ -1611,6 +1653,48 @@ mod tests {
         run(&w, &mut wt, 11);
         let to: Vec<_> = sms(&w).into_iter().map(|m| m.2).collect();
         assert_eq!(to, vec![None]);
+    }
+
+    // -- humidifier -----------------------------------------------------------
+
+    fn humid(w: &W, on: Option<bool>, running: Option<bool>, watts: Option<f64>) {
+        let mut w = w.borrow_mut();
+        let st = w.status.as_mut().expect("status");
+        st.humidifier_on = on;
+        st.humidifier_running = running;
+        st.humidifier_w = watts;
+    }
+
+    #[test]
+    fn humidifier_on_but_idle_for_15_min_says_the_tank_may_be_empty() {
+        let (w, mut wt) = rig(MIDNIGHT_DENVER + H, false);
+        humid(&w, Some(true), Some(true), Some(290.0));
+        run(&w, &mut wt, 5);
+        assert!(sms(&w).is_empty(), "misting: nothing to say");
+        humid(&w, Some(true), Some(false), Some(2.4));
+        run(&w, &mut wt, 15);
+        assert!(sms(&w).is_empty(), "a quarter hour of grace");
+        run(&w, &mut wt, 1);
+        let s = sms(&w);
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].0, "Humidifier not misting");
+        assert!(s[0].1.contains("2.4 W"), "{}", s[0].1);
+        assert!(s[0].1.contains("water tank"), "{}", s[0].1);
+        humid(&w, Some(true), Some(true), Some(300.0));
+        run(&w, &mut wt, 1);
+        let s = sms(&w);
+        assert_eq!(s.len(), 2);
+        assert_eq!(s[1].1, "Humidifier misting again.");
+    }
+
+    #[test]
+    fn humidifier_off_or_unknown_never_alerts() {
+        let (w, mut wt) = rig(MIDNIGHT_DENVER + H, false);
+        humid(&w, Some(false), Some(false), Some(0.0));
+        run(&w, &mut wt, 30);
+        humid(&w, Some(true), None, None);
+        run(&w, &mut wt, 30);
+        assert!(sms(&w).is_empty());
     }
 
     // -- relay down (admin channel) ----------------------------------------
