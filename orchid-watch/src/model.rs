@@ -46,6 +46,11 @@ pub struct Status {
     /// Days of water left at the expected daily use.
     #[serde(default)]
     pub tank_days_left: Option<f64>,
+    /// orchidd's machine is running on its battery; None where unknown.
+    #[serde(default)]
+    pub on_battery: Option<bool>,
+    #[serde(default)]
+    pub battery_pct: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
