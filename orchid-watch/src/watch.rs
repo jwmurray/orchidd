@@ -744,8 +744,7 @@ impl Watcher {
     }
 
     /// Who hears about `cond`: Rose Marie's channels, plus John for
-    /// `orchidd_down` (her relay runs on the same iMac), and only John for
-    /// `relay_down`.
+    /// `orchidd_down`, and only John for `relay_down`.
     fn recipients_for(
         &self,
         cond: Condition,
@@ -757,15 +756,20 @@ impl Watcher {
             .map(|(_, to)| (Channel::Admin, Some(to.clone())));
         match cond {
             Condition::RelayDown => admin.into_iter().collect(),
-            // John hears through his own channel, so a copy on the main one
-            // to the same number would be a duplicate.
+            // The admin channel's relay runs on the orchidd machine, so it is
+            // down exactly when orchidd is. When John is on the main list his
+            // copy goes through Rose Marie's relay on the iMac; the admin
+            // channel is used only when he is not.
             Condition::OrchiddDown => {
                 let john = admin.as_ref().and_then(|(_, to)| to.clone());
-                base.iter()
-                    .filter(|(c, to)| !(*c == Channel::Sms && to.is_some() && *to == john))
-                    .cloned()
-                    .chain(admin)
-                    .collect()
+                let john_listed = base
+                    .iter()
+                    .any(|(c, to)| *c == Channel::Sms && to.is_some() && *to == john);
+                let mut out = base.to_vec();
+                if !john_listed {
+                    out.extend(admin);
+                }
+                out
             }
             _ => base.to_vec(),
         }
@@ -1892,15 +1896,22 @@ mod tests {
     }
 
     #[test]
-    fn orchidd_down_reaches_john_once_when_he_is_also_on_the_list() {
+    fn orchidd_down_reaches_john_through_the_imac_relay_when_he_is_on_the_list() {
         let (w, mut wt) = rig_admin(MIDNIGHT_DENVER + H);
         w.borrow_mut().settings.as_mut().unwrap().alert_phone = format!("801 555 0101, {JOHN}");
         run(&w, &mut wt, 1);
         w.borrow_mut().status = None;
         run(&w, &mut wt, 6);
-        assert_eq!(admin(&w).len(), 1, "John hears through his own channel");
+        assert!(
+            admin(&w).is_empty(),
+            "the admin relay runs on the machine that is down"
+        );
         let to: Vec<_> = sms(&w).into_iter().map(|m| m.2).collect();
-        assert_eq!(to, vec![Some("+18015550101".into())], "and not twice");
+        assert_eq!(
+            to,
+            vec![Some("+18015550101".into()), Some(JOHN.into())],
+            "John hears through the iMac relay, once"
+        );
     }
 
     #[test]
