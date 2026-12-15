@@ -9,6 +9,7 @@
 mod blu;
 mod forecast;
 mod humidifier;
+mod power;
 mod sensor_config;
 mod thermostat;
 
@@ -613,6 +614,11 @@ async fn api_status(State(state): State<AppState>) -> impl IntoResponse {
     };
     v["tank_pct"] = json!(tank.as_ref().map(|t| t.pct));
     v["tank_days_left"] = json!(tank.as_ref().and_then(|t| t.days_left));
+    let pw = tokio::task::spawn_blocking(power::read)
+        .await
+        .unwrap_or_default();
+    v["on_battery"] = json!(pw.on_battery);
+    v["battery_pct"] = json!(pw.battery_pct);
     Json(v)
 }
 

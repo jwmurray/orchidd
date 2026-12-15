@@ -83,12 +83,14 @@ pub enum Condition {
     HumidifierIdle,
     /// The humidifier's estimated water is running low: refill ahead of time.
     HumidifierLow,
+    /// orchidd's machine is unplugged and running on its battery.
+    OnBattery,
 }
 
 impl Condition {
     /// The conditions read off orchidd's own alert state. `RelayDown` is not
     /// among them: it is evaluated only when the admin channel exists.
-    pub const ALL: [Condition; 8] = [
+    pub const ALL: [Condition; 9] = [
         Condition::OrchiddDown,
         Condition::SensorStale,
         Condition::PlugUnreachable,
@@ -97,6 +99,7 @@ impl Condition {
         Condition::TooCold,
         Condition::HumidifierIdle,
         Condition::HumidifierLow,
+        Condition::OnBattery,
     ];
 
     /// How long the condition must hold, unbroken, before anyone is told.
@@ -106,6 +109,8 @@ impl Condition {
             // Short: a scheduled run may last only half an hour.
             Condition::HumidifierIdle => 5 * 60,
             Condition::HumidifierLow => 0,
+            // A brief unplug while moving a cord is not worth a text.
+            Condition::OnBattery => 10 * 60,
             // The staleness window is already the debounce.
             Condition::RelayDown => 0,
             // The room is outside the safe range: say so now.
@@ -120,6 +125,8 @@ impl Condition {
             Condition::TooHot | Condition::TooCold => 60 * 60,
             // A reminder twice a day is enough for a tank with days left.
             Condition::HumidifierLow => 12 * 60 * 60,
+            // Each reminder carries the lower battery level.
+            Condition::OnBattery => 30 * 60,
             _ => cfg.repeat_min * 60,
         }
     }
@@ -135,6 +142,7 @@ impl Condition {
             Condition::RelayDown => "relay_down",
             Condition::HumidifierIdle => "humidifier_idle",
             Condition::HumidifierLow => "humidifier_low",
+            Condition::OnBattery => "on_battery",
         }
     }
 }
@@ -381,6 +389,14 @@ pub fn derive(
             _ => Clear,
         },
     );
+    out.insert(
+        Condition::OnBattery,
+        match s.on_battery {
+            Some(true) => Raised,
+            Some(false) => Clear,
+            None => Unknown,
+        },
+    );
     out
 }
 
@@ -466,6 +482,9 @@ pub fn compose(cond: Condition, kind: Kind, cx: &Ctx) -> (String, String) {
     if cond == Condition::HumidifierLow {
         return compose_tank(kind, cx);
     }
+    if cond == Condition::OnBattery {
+        return compose_battery(kind, cx);
+    }
     if kind == Kind::Recovery {
         let heater = cx
             .status
@@ -479,6 +498,7 @@ pub fn compose(cond: Condition, kind: Kind, cx: &Ctx) -> (String, String) {
             Condition::RelayDown => unreachable!("composed by compose_relay"),
             Condition::HumidifierIdle => unreachable!("composed by compose_humidifier"),
             Condition::HumidifierLow => unreachable!("composed by compose_tank"),
+            Condition::OnBattery => unreachable!("composed by compose_battery"),
         };
         let mut msg = format!("{lead}: {temp_txt}{heater}.");
         if cx.status.is_some_and(|s| s.mode == "off") {
@@ -550,6 +570,7 @@ pub fn compose(cond: Condition, kind: Kind, cx: &Ctx) -> (String, String) {
         Condition::RelayDown => unreachable!("composed by compose_relay"),
         Condition::HumidifierIdle => unreachable!("composed by compose_humidifier"),
         Condition::HumidifierLow => unreachable!("composed by compose_tank"),
+        Condition::OnBattery => unreachable!("composed by compose_battery"),
         Condition::TooHot => {
             let s = cx.status.expect("too_hot needs a status");
             let high = cx
@@ -621,6 +642,30 @@ fn compose_tank(kind: Kind, cx: &Ctx) -> (String, String) {
     let msg = format!(
         "The humidifier tank has {pct} water left{days}. Refill it, then tap \
          Refilled on the Humidifier tab of the Orchid app."
+    );
+    if kind == Kind::Repeat {
+        (format!("Still: {title}"), msg)
+    } else {
+        (title, msg)
+    }
+}
+
+/// orchidd's computer is unplugged.
+fn compose_battery(kind: Kind, cx: &Ctx) -> (String, String) {
+    if kind == Kind::Recovery {
+        return (
+            "Orchid monitor plugged in".into(),
+            "The orchid monitor computer (m2max) is on wall power again.".into(),
+        );
+    }
+    let pct = cx
+        .status
+        .and_then(|s| s.battery_pct)
+        .map_or(String::new(), |p| format!(" ({p:.0}% left)"));
+    let title = "Orchid monitor unplugged".to_string();
+    let msg = format!(
+        "The orchid monitor computer (m2max) is running on its battery{pct}. \
+         Plug in its power cord — when the battery runs out the heater stops."
     );
     if kind == Kind::Repeat {
         (format!("Still: {title}"), msg)
@@ -1747,6 +1792,38 @@ mod tests {
         tank(&w, Some(10.0), None); // no daily use to go on: the percentage decides
         run(&w, &mut wt, 1);
         assert_eq!(sms(&w).len(), 3);
+    }
+
+    #[test]
+    fn unplugged_for_10_min_texts_and_repeats_as_the_battery_drains() {
+        let (w, mut wt) = rig(MIDNIGHT_DENVER + H, false);
+        let power = |w: &W, on_battery: Option<bool>, pct: Option<f64>| {
+            let mut w = w.borrow_mut();
+            let st = w.status.as_mut().unwrap();
+            st.on_battery = on_battery;
+            st.battery_pct = pct;
+        };
+        power(&w, None, None); // a machine whose power can't be read
+        run(&w, &mut wt, 15);
+        assert!(sms(&w).is_empty());
+        power(&w, Some(true), Some(95.0));
+        run(&w, &mut wt, 9);
+        assert!(sms(&w).is_empty(), "a brief unplug is not worth a text");
+        power(&w, Some(true), Some(90.0));
+        run(&w, &mut wt, 2);
+        let s = sms(&w);
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].0, "Orchid monitor unplugged");
+        assert!(s[0].1.contains("90% left"), "{}", s[0].1);
+        power(&w, Some(true), Some(70.0));
+        run(&w, &mut wt, 30);
+        let s = sms(&w);
+        assert_eq!(s.len(), 2);
+        assert_eq!(s[1].0, "Still: Orchid monitor unplugged");
+        assert!(s[1].1.contains("70% left"), "{}", s[1].1);
+        power(&w, Some(false), Some(71.0));
+        run(&w, &mut wt, 1);
+        assert_eq!(sms(&w)[2].0, "Orchid monitor plugged in");
     }
 
     #[test]
