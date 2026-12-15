@@ -15,7 +15,7 @@ pub struct Power {
 ///
 /// ```text
 /// Now drawing from 'Battery Power'
-///  -InternalBattery-0 (id=39125091)	82%; discharging; 4:10 remaining present: true
+///  -InternalBattery-0 (id=39125091)<TAB>82%; discharging; 4:10 remaining present: true
 /// ```
 pub fn parse_pmset(out: &str) -> Power {
     let on_battery = if out.contains("'Battery Power'") {
